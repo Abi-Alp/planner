@@ -488,7 +488,7 @@ function normSettings(s){
   const n=(v,d)=>Number.isFinite(+v)&&+v>=1&&+v<=180?Math.round(+v):d;
   return{showColors:s.showColors!==false,theme:['auto','light','dark'].includes(s.theme)?s.theme:'auto',focus:{focus:n(f.focus,25),short:n(f.short,5),long:n(f.long,15)},
     quick:{general:normList(s.quick&&s.quick.general,DEFAULT_GENERAL),tags:normList(s.quick&&s.quick.tags,DEFAULT_TAGS),courses:normList(s.quick&&s.quick.courses,[])},
-    accent:ACCENTS.includes(s.accent)?s.accent:'',remind:[0,5,10,30].includes(+s.remind)?+s.remind:5,view:s.view==='time'?'time':'list',autoStart:!!s.autoStart,weekGoal:Number.isFinite(+s.weekGoal)&&+s.weekGoal>=0&&+s.weekGoal<=100?Math.round(+s.weekGoal):0,badges:normBadges(s.badges),badgesInit:!!s.badgesInit,icsLead:[0,5,10,15,30,60].includes(+s.icsLead)?+s.icsLead:10,drive:normDrive(s.drive),push:normPush(s.push),gh:normGh(s.gh)};
+    accent:ACCENTS.includes(s.accent)?s.accent:'',remind:[0,5,10,30].includes(+s.remind)?+s.remind:5,view:s.view==='time'?'time':'list',autoStart:!!s.autoStart,bgAlarm:s.bgAlarm!==false,weekGoal:Number.isFinite(+s.weekGoal)&&+s.weekGoal>=0&&+s.weekGoal<=100?Math.round(+s.weekGoal):0,badges:normBadges(s.badges),badgesInit:!!s.badgesInit,icsLead:[0,5,10,15,30,60].includes(+s.icsLead)?+s.icsLead:10,drive:normDrive(s.drive),push:normPush(s.push),gh:normGh(s.gh)};
 }
 function normFocus(o){const out={};if(o&&typeof o==='object')for(const [k,v] of Object.entries(o))if(validIso(k)&&Number.isFinite(+v)&&+v>0)out[k]=Math.round(+v);return out}
 function normHabit(h){
@@ -1852,21 +1852,87 @@ function tick(){
   timer.remaining=Math.max(0,Math.round((timer.endAt-Date.now())/1000));paintTimer();
   if(timer.remaining<=0)finishTimer();
 }
-function startTimer(){ensureAudio();timer.running=true;timer.endAt=Date.now()+timer.remaining*1000;timer.iv=setInterval(tick,250);render()}
-function pauseTimer(){if(!timer.running)return;tick();stopInterval();paintTimer();render()}
+
+/* ---------- background alarm: a pre-rendered audio file (silence + alarm at the end) keeps playing
+   with the screen off, so the OS rings it at the exact time even if the page is throttled/frozen ---------- */
+const bgAudio={el:null,url:'',on:false,secs:0};
+function makeAlarmWav(secs){
+  const total=secs+22,fs=Math.max(1200,Math.min(8000,Math.floor(7.5e6/total))),n=Math.round(total*fs);
+  const buf=new ArrayBuffer(44+n),dv=new DataView(buf),u=new Uint8Array(buf,44);
+  const w=(o,t)=>{for(let i=0;i<t.length;i++)dv.setUint8(o+i,t.charCodeAt(i))};
+  w(0,'RIFF');dv.setUint32(4,36+n,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
+  dv.setUint32(24,fs,true);dv.setUint32(28,fs,true);dv.setUint16(32,1,true);dv.setUint16(34,8,true);w(36,'data');dv.setUint32(40,n,true);
+  u.fill(128);
+  const f=Math.min(880,Math.floor(fs/4)),base=Math.round(secs*fs),len=Math.round(.15*fs);
+  for(let k=0;k<20;k++){
+    const amp=Math.min(112,50+k*5);
+    for(let b=0;b<3;b++){
+      const st=base+Math.round((k+b*.25)*fs);
+      for(let i=0;i<len&&st+i<n;i++){const env=Math.min(1,i/(fs*.01),(len-i)/(fs*.02));u[st+i]=128+Math.round(Math.sin(2*Math.PI*f*i/fs)*amp*env)}
+    }
+  }
+  return{blob:new Blob([buf],{type:'audio/wav'}),secs,fs};
+}
+function bgAudioStop(){
+  const a=bgAudio.el;bgAudio.el=null;bgAudio.on=false;
+  if(a){try{a.pause();a.removeAttribute('src');a.load()}catch(e){}}
+  if(bgAudio.url){try{URL.revokeObjectURL(bgAudio.url)}catch(e){}bgAudio.url=''}
+  try{if('mediaSession' in navigator){navigator.mediaSession.metadata=null;['pause','stop'].forEach(k=>navigator.mediaSession.setActionHandler(k,null))}}catch(e){}
+}
+function mediaSessionSet(){
+  try{
+    if(!('mediaSession' in navigator)||typeof MediaMetadata==='undefined')return;
+    navigator.mediaSession.metadata=new MediaMetadata({title:'⏳ '+MODE_LABEL[timer.mode],artist:'برنامه‌ریز',album:'تایمر تمرکز',artwork:[{src:'icons/icon-192.png',sizes:'192x192',type:'image/png'}]});
+    navigator.mediaSession.setActionHandler('pause',()=>pauseTimer());
+    navigator.mediaSession.setActionHandler('stop',()=>resetTimer());
+  }catch(e){}
+}
+function bgAudioStart(secs){
+  bgAudioStop();
+  if(!state.settings.bgAlarm||!(secs>0)||secs>3*3600||typeof Audio==='undefined')return;
+  try{
+    bgAudio.url=URL.createObjectURL(makeAlarmWav(secs).blob);bgAudio.secs=secs;
+    const a=new Audio(bgAudio.url);a.preload='auto';bgAudio.el=a;
+    a.addEventListener('pause',()=>{if(bgAudio.el===a&&timer.running&&a.currentTime<secs-1)pauseTimer()});
+    a.addEventListener('ended',()=>{if(bgAudio.el===a)bgAudioStop()});
+    const pr=a.play();
+    if(pr&&pr.then)pr.then(()=>{if(bgAudio.el===a){bgAudio.on=true;mediaSessionSet()}}).catch(()=>{if(bgAudio.el===a)bgAudio.on=false});
+    else bgAudio.on=true;
+  }catch(e){bgAudio.on=false}
+}
+function timerNotify(title,body){
+  try{
+    if(!('Notification' in window)||Notification.permission!=='granted')return;
+    const opts={body,tag:'focus-timer',renotify:true,requireInteraction:true,vibrate:[300,150,300,150,600],dir:'rtl',lang:'fa',icon:'icons/icon-192.png'};
+    if(navigator.serviceWorker&&navigator.serviceWorker.controller)navigator.serviceWorker.ready.then(r=>r.showNotification(title,opts)).catch(()=>{});
+    else new Notification(title,opts);
+  }catch(e){}
+}
+function askNotifOnce(){
+  try{
+    if(!('Notification' in window)||Notification.permission!=='default'||localStorage.getItem('planner.v1.askedNotif'))return;
+    localStorage.setItem('planner.v1.askedNotif','1');Notification.requestPermission();
+  }catch(e){}
+}
+document.addEventListener('pointerdown',()=>{if(bgAudio.el&&!timer.running)bgAudioStop()},true);
+function startTimer(){ensureAudio();askNotifOnce();timer.running=true;timer.endAt=Date.now()+timer.remaining*1000;timer.iv=setInterval(tick,250);bgAudioStart(timer.remaining);render()}
+function pauseTimer(){if(!timer.running)return;tick();stopInterval();bgAudioStop();paintTimer();render()}
 function finishTimer(){
-  const wasFocus=timer.mode==='focus';stopInterval();
+  const wasFocus=timer.mode==='focus',late=Math.max(0,Date.now()-timer.endAt);stopInterval();
   if(wasFocus){addFocus(state.settings.focus.focus);timer.cycle=(timer.cycle||0)+1}
-  beep();
+  if(bgAudio.on){try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}else beep();
   const long=wasFocus&&timer.cycle%4===0;
-  toast(wasFocus?(long?'🎯 چهار جلسه کامل شد! استراحت بلند.':'🎯 یک جلسهٔ تمرکز کامل شد! وقت استراحت.'):'⏰ استراحت تمام شد.');
+  const ago=late>90000?` (${toFa(Math.round(late/60000))} دقیقه پیش)`:'';
+  const msg=wasFocus?(long?'🎯 چهار جلسه کامل شد! استراحت بلند.':'🎯 یک جلسهٔ تمرکز کامل شد! وقت استراحت.'):'⏰ استراحت تمام شد.';
+  toast(msg+ago);
+  if(document.hidden||late>5000)timerNotify(wasFocus?'🎯 جلسهٔ تمرکز تمام شد':'⏰ استراحت تمام شد',(wasFocus?(long?'چهار جلسه کامل شد؛ استراحت بلند کن.':'وقت استراحت است.'):'برگرد سر کار.')+ago);
   timer.mode=wasFocus?(long?'long':'short'):'focus';timer.remaining=modeSeconds(timer.mode);
   paintTimer();
   if(state.settings.autoStart){startTimer();return}
   render();
 }
-function resetTimer(){flushPartial();stopInterval();timer.remaining=modeSeconds(timer.mode);paintTimer();render()}
-function setMode(m){flushPartial();stopInterval();timer.mode=m;timer.remaining=modeSeconds(m);paintTimer();render()}
+function resetTimer(){flushPartial();stopInterval();bgAudioStop();timer.remaining=modeSeconds(timer.mode);paintTimer();render()}
+function setMode(m){flushPartial();stopInterval();bgAudioStop();timer.mode=m;timer.remaining=modeSeconds(m);paintTimer();render()}
 function focusView(){
   const today=todayIso(),ws=addDays(today,-weekIdx(today));let wk=0;
   for(let i=0;i<7;i++)wk+=state.focus[addDays(ws,i)]||0;
@@ -1885,7 +1951,7 @@ function focusView(){
       el('button',{class:'btn primary',style:'min-width:120px',onclick:()=>timer.running?pauseTimer():startTimer()},timer.running?'توقف':'شروع'),
       el('button',{class:'btn',onclick:resetTimer},'از نو')),
     el('div',{class:'muted',style:'text-align:center;margin-top:10px'},`امروز: ${fmtDur(state.focus[today]||0)} · این هفته: ${fmtDur(wk)}`),
-    cycleDots(),el('label',{class:'check',style:'justify-content:center'},el('input',{type:'checkbox',checked:state.settings.autoStart,onchange:e=>{state.settings.autoStart=e.target.checked;save.settings()}}),'شروع خودکار مرحلهٔ بعد'),el('div',{class:'durs'},dur('focus','تمرکز'),dur('short','کوتاه'),dur('long','بلند')),
+    cycleDots(),el('label',{class:'check',style:'justify-content:center'},el('input',{type:'checkbox',checked:state.settings.autoStart,onchange:e=>{state.settings.autoStart=e.target.checked;save.settings()}}),'شروع خودکار مرحلهٔ بعد'),el('label',{class:'check',style:'justify-content:center'},el('input',{type:'checkbox',id:'bgAlarmCb',checked:state.settings.bgAlarm,onchange:e=>{state.settings.bgAlarm=e.target.checked;save.settings();if(!e.target.checked)bgAudioStop()}}),'هشدار پایان حتی با صفحهٔ خاموش یا برنامه در پس‌زمینه'),el('div',{class:'durs'},dur('focus','تمرکز'),dur('short','کوتاه'),dur('long','بلند')),
     el('div',{class:'muted',style:'margin-top:8px'},'تایمر با تغییر تب داخل اپ ادامه می‌یابد؛ با پایان هر جلسه صدا و لرزش اعلام می‌شود و دقایق تمرکز در آمار ثبت می‌شود.'));
 }
 
@@ -2077,6 +2143,17 @@ function exportData(){
 function importObject(obj,closeSheet){
   if(!obj||typeof obj!=='object'||!(Array.isArray(obj.tasks)||Array.isArray(obj.schedules))){alert('ساختار فایل پشتیبان درست نیست.');return}
   const clean=loadAll(obj);
+  if(obj.mode==='merge'){
+    const ids=a=>new Set(a.map(x=>x.id)),add=(cur,inc)=>{const have=ids(cur);return inc.filter(x=>!have.has(x.id))};
+    const nt=add(state.tasks,clean.tasks),ns=add(state.schedules,clean.schedules),nh=add(state.habits,clean.habits),no=add(state.occasions,clean.occasions);
+    if(!nt.length&&!ns.length&&!nh.length&&!no.length){alert('همهٔ موارد این فایل از قبل در برنامه هست.');return}
+    if(!confirm(`این فایل یک «برنامهٔ آماده» است و به داده‌های فعلی اضافه می‌شود (چیزی پاک یا جایگزین نمی‌شود):\n+ ${toFa(nt.length)} وظیفه\n+ ${toFa(ns.length)} برنامهٔ کلاسی\n+ ${toFa(nh.length)} عادت\nادامه می‌دهید؟`))return;
+    const snap=snapshot();
+    state.tasks=state.tasks.concat(nt);state.schedules=state.schedules.concat(ns);state.habits=state.habits.concat(nh).slice(0,40);state.occasions=state.occasions.concat(no);
+    state.sessions=cleanSessions(state.sessions.concat(clean.sessions),new Set(state.schedules.map(x=>x.id)));
+    if(obj.sleep&&typeof obj.sleep==='object'){const z=clean.sleep;if(obj.sleep.bed)state.sleep.bed=z.bed;if(obj.sleep.wake)state.sleep.wake=z.wake;if(obj.sleep.goal)state.sleep.goal=z.goal}
+    save.all();closeSheet();state.editId=null;render();undoable('برنامهٔ آماده اضافه شد.',snap);return;
+  }
   clean.settings.drive=state.settings.drive;clean.settings.push=state.settings.push;clean.settings.gh=state.settings.gh;
   if(!confirm(`داده‌های فعلی با فایل پشتیبان جایگزین شود؟\n(${toFa(clean.tasks.length)} وظیفه، ${toFa(clean.schedules.length)} برنامه)`))return;
   const snap=snapshot();
