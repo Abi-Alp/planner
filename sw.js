@@ -1,5 +1,5 @@
 /* Service worker: offline-first app shell. Bump CACHE on every release. */
-const CACHE = 'planner-v18';
+const CACHE = 'planner-v19';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
