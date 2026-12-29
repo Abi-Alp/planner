@@ -2148,10 +2148,13 @@ function importObject(obj,closeSheet){
     const nt=add(state.tasks,clean.tasks),ns=add(state.schedules,clean.schedules),nh=add(state.habits,clean.habits),no=add(state.occasions,clean.occasions);
     const byId=new Map(state.tasks.map(x=>[x.id,x]));
     const patches=(Array.isArray(obj.patch)?obj.patch:[]).slice(0,2000).filter(x=>x&&typeof x.id==='string'&&typeof x.desc==='string'&&byId.has(x.id)&&byId.get(x.id).desc!==x.desc.slice(0,1000));
-    if(!nt.length&&!ns.length&&!nh.length&&!no.length&&!patches.length){alert('همهٔ موارد این فایل از قبل در برنامه هست.');return}
-    if(!confirm(`این فایل یک «برنامهٔ آماده» است و به داده‌های فعلی اضافه می‌شود (چیزی پاک یا جایگزین نمی‌شود):\n+ ${toFa(nt.length)} وظیفه\n+ ${toFa(ns.length)} برنامهٔ کلاسی\n+ ${toFa(nh.length)} عادت${patches.length?`\n✎ ${toFa(patches.length)} وظیفهٔ موجود: فقط توضیحات به‌روز می‌شود (انجام‌شده‌ها، زیروظیفه‌ها و زمان‌ها دست‌نخورده)`:''}\nادامه می‌دهید؟`))return;
+    const rmSet=new Set((Array.isArray(obj.remove)?obj.remove:[]).slice(0,5000).filter(x=>typeof x==='string'));
+    const removable=state.tasks.filter(x=>rmSet.has(x.id)&&!x.done);
+    if(!nt.length&&!ns.length&&!nh.length&&!no.length&&!patches.length&&!removable.length){alert('همهٔ موارد این فایل از قبل در برنامه هست.');return}
+    if(!confirm(`این فایل یک «برنامهٔ آماده» است و به داده‌های فعلی اضافه می‌شود (چیزی پاک یا جایگزین نمی‌شود):\n+ ${toFa(nt.length)} وظیفه\n+ ${toFa(ns.length)} برنامهٔ کلاسی\n+ ${toFa(nh.length)} عادت${patches.length?`\n✎ ${toFa(patches.length)} وظیفهٔ موجود: فقط توضیحات به‌روز می‌شود (انجام‌شده‌ها، زیروظیفه‌ها و زمان‌ها دست‌نخورده)`:''}${removable.length?`\n− ${toFa(removable.length)} وظیفهٔ انجام‌نشدهٔ برنامهٔ قبلی حذف و با برنامهٔ جدید جایگزین می‌شود (انجام‌شده‌ها حذف نمی‌شوند)`:''}\nادامه می‌دهید؟`))return;
     const snap=snapshot();
     patches.forEach(x=>{byId.get(x.id).desc=x.desc.slice(0,1000)});
+    if(removable.length){const rm=new Set(removable.map(x=>x.id));state.tasks=state.tasks.filter(x=>!rm.has(x.id))}
     state.tasks=state.tasks.concat(nt);state.schedules=state.schedules.concat(ns);state.habits=state.habits.concat(nh).slice(0,40);state.occasions=state.occasions.concat(no);
     state.sessions=cleanSessions(state.sessions.concat(clean.sessions),new Set(state.schedules.map(x=>x.id)));
     if(obj.sleep&&typeof obj.sleep==='object'){const z=clean.sleep;if(obj.sleep.bed)state.sleep.bed=z.bed;if(obj.sleep.wake)state.sleep.wake=z.wake;if(obj.sleep.goal)state.sleep.goal=z.goal}
