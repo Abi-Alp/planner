@@ -889,7 +889,7 @@ function taskItem(t){
         subs.map(s=>el('label',{class:s.done?'on':''},el('input',{type:'checkbox',checked:s.done,onchange:ev=>{s.done=ev.target.checked;save.tasks();if(subs.every(x=>x.done)&&!t.done)toggleTask(t,true);else render()}}),s.t)),
         el('div',{class:'muted'},`${toFa(sd)} از ${toFa(subs.length)} مورد`)):null),
     el('div',{class:'acts'},
-      !t.done?el('button',{class:'btn sm','aria-label':'تمرکز روی این وظیفه',onclick:()=>startFocusOn(t)},'🎯'):null,
+      !t.done?(()=>{const pr=parseMethod(t);return pr?el('button',{class:'btn sm primary','aria-label':'شروع تایمر طبق روش این بلوک: '+methodText(pr),title:methodText(pr),onclick:()=>startFocusOn(t)},`⏱ ${toFa(pr.focus)}/${toFa(pr.short)}`):el('button',{class:'btn sm','aria-label':'تمرکز روی این وظیفه',onclick:()=>startFocusOn(t)},'🎯')})():null,
       !t.done?el('button',{class:'btn sm','aria-label':'انتقال به فردا',onclick:()=>{const snap=snapshot();t.date=addDays(t.date,1);save.tasks();render();undoable('وظیفه به فردا منتقل شد.',snap)}},'⏭ فردا'):null,
       el('button',{class:'btn sm',onclick:()=>openTaskForm(t)},'ویرایش'),
       el('button',{class:'btn sm danger',onclick:()=>{const snap=snapshot();state.tasks=state.tasks.filter(x=>x.id!==t.id);save.tasks();render();undoable('وظیفه حذف شد.',snap)}},'حذف')));
@@ -1059,16 +1059,35 @@ function repeatDates(date,mode,n){
   }else{const step=mode==='weekly'?7:1;for(let k=1;k<n;k++)out.push(addDays(date,step*k))}
   return out;
 }
+/* reads the study method written in a task's description (e.g. «۲ دور «۴۰ دقیقه مطالعه + ۵ دقیقه استراحت»؛ بعد ۱۰ دقیقه استراحت کامل»)
+   and returns {focus,short,long,rounds} or null */
+function parseMethod(t){
+  const txt=String(t&&t.desc||'').replace(/[۰-۹]/g,c=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(c)).replace(/[٠-٩]/g,c=>'٠١٢٣٤٥٦٧٨٩'.indexOf(c));
+  const num=m=>m?Math.min(180,Math.max(1,parseInt(m[1],10))):0;
+  let focus=0,short=0,long=0,rounds=0,m;
+  if(m=txt.match(/هر\s*(\d{1,3})\s*دقیقه\s*(\d{1,3})\s*دقیقه\s*استراحت/)){focus=num([0,m[1]]);short=num([0,m[2]])}
+  if(!focus&&(m=txt.match(/(\d{1,3})\s*دقیقه\s*(?:مطالعه|تمرکز|کار|آموزش|خواندن|تمرین|حل)/)))focus=num(m);
+  if(!short&&(m=txt.match(/(\d{1,3})\s*دقیقه\s*استراحت(?!\s*کامل)/)))short=num(m);
+  if(m=txt.match(/(\d{1,3})\s*دقیقه\s*استراحت\s*کامل/))long=num(m);
+  if(m=txt.match(/(\d{1,2})\s*دور/))rounds=Math.min(12,Math.max(1,parseInt(m[1],10)));
+  if(!focus)return null;
+  if(!short)short=state.settings.focus.short;
+  if(!long)long=Math.max(short,state.settings.focus.long);
+  return{focus,short,long,rounds:rounds||4};
+}
+function methodText(pr){return `${toFa(pr.focus)} دقیقه تمرکز · ${toFa(pr.short)} دقیقه استراحت · بعد از هر ${toFa(pr.rounds)} دور ${toFa(pr.long)} دقیقه استراحت بلند`}
 function startFocusOn(t){
-  flushPartial();stopInterval();
+  flushPartial();stopInterval();bgAudioStop();
+  timer.profile=parseMethod(t);timer.cycle=0;
   timer.mode='focus';timer.remaining=modeSeconds('focus');timer.taskId=t.id;state.tab='focus';render();
+  toast(timer.profile?'⏱ تایمر طبق روش این درس تنظیم شد؛ «شروع» را بزن.':'تایمر روی این کار تنظیم شد.');
 }
 function focusTaskRow(){
   const t=timer.taskId&&state.tasks.find(x=>x.id===timer.taskId);
   if(!t)return null;
   return el('div',{class:'row between',style:'margin-bottom:8px'},
-    el('div',{class:'grow'},el('div',{class:'muted'},'در حال تمرکز روی'),el('b',{},t.title),t.spent?el('div',{class:'muted'},'⏱ '+fmtDur(t.spent)+' تا الان'):null),
-    el('button',{class:'btn sm',onclick:()=>{flushPartial();stopInterval();timer.remaining=modeSeconds(timer.mode);timer.taskId=null;render()}},'رها کردن'));
+    el('div',{class:'grow'},el('div',{class:'muted'},'در حال تمرکز روی'),el('b',{},t.title),timer.profile?el('div',{class:'muted'},'روش این بلوک: '+methodText(timer.profile)):null,t.spent?el('div',{class:'muted'},'⏱ '+fmtDur(t.spent)+' تا الان'):null),
+    el('button',{class:'btn sm',onclick:()=>{flushPartial();stopInterval();bgAudioStop();timer.profile=null;timer.cycle=0;timer.remaining=modeSeconds(timer.mode);timer.taskId=null;render()}},'رها کردن'));
 }
 function icsEsc(v){return String(v).replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/,/g,'\\,').replace(/;/g,'\\;')}
 function buildIcs(){
@@ -1615,8 +1634,8 @@ async function shareDay(){
 
 /* ===== pomodoro cycle dots ===== */
 function cycleDots(){
-  const filled=timer.mode==='long'?4:(timer.cycle||0)%4;
-  return el('div',{class:'cyc','aria-label':`${toFa(filled)} از ۴ جلسهٔ این دور`},[0,1,2,3].map(i=>el('i',{class:i<filled?'on':''})));
+  const N=(timer.profile&&timer.profile.rounds)||4,filled=timer.mode==='long'?N:(timer.cycle||0)%N;
+  return el('div',{class:'cyc','aria-label':`${toFa(filled)} از ${toFa(N)} جلسهٔ این دور`},Array.from({length:N},(_,i)=>i).map(i=>el('i',{class:i<filled?'on':''})));
 }
 
 /* ===== handwriting notes (stylus / finger / mouse) ===== */
@@ -1825,14 +1844,14 @@ function openSketchEditor(existing,date){
 }
 
 /* ----- focus timer ----- */
-const timer={mode:'focus',remaining:state.settings.focus.focus*60,running:false,endAt:0,iv:null,taskId:null,cycle:0};
+const timer={profile:null,mode:'focus',remaining:state.settings.focus.focus*60,running:false,endAt:0,iv:null,taskId:null,cycle:0};
 let actx=null;
 function ensureAudio(){try{if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume()}catch(e){}}
 function beep(){
   try{if(!actx)return;[0,.28,.56].forEach(d=>{const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g);g.connect(actx.destination);o.start(actx.currentTime+d);o.stop(actx.currentTime+d+.16)})}catch(e){}
   try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}
 }
-const modeSeconds=m=>state.settings.focus[m]*60;
+const modeSeconds=m=>((timer.profile&&timer.profile[m]>0?timer.profile[m]:state.settings.focus[m]))*60;
 function fmtClock(s){return toFa(pad(Math.floor(s/60))+':'+pad(s%60))}
 function paintTimer(){
   const t=document.getElementById('timeText');
@@ -1919,9 +1938,9 @@ function startTimer(){ensureAudio();askNotifOnce();timer.running=true;timer.endA
 function pauseTimer(){if(!timer.running)return;tick();stopInterval();bgAudioStop();paintTimer();render()}
 function finishTimer(){
   const wasFocus=timer.mode==='focus',late=Math.max(0,Date.now()-timer.endAt);stopInterval();
-  if(wasFocus){addFocus(state.settings.focus.focus);timer.cycle=(timer.cycle||0)+1}
+  if(wasFocus){addFocus(Math.round(modeSeconds('focus')/60));timer.cycle=(timer.cycle||0)+1}
   if(bgAudio.on){try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}else beep();
-  const long=wasFocus&&timer.cycle%4===0;
+  const long=wasFocus&&timer.cycle%((timer.profile&&timer.profile.rounds)||4)===0;
   const ago=late>90000?` (${toFa(Math.round(late/60000))} دقیقه پیش)`:'';
   const msg=wasFocus?(long?'🎯 چهار جلسه کامل شد! استراحت بلند.':'🎯 یک جلسهٔ تمرکز کامل شد! وقت استراحت.'):'⏰ استراحت تمام شد.';
   toast(msg+ago);
